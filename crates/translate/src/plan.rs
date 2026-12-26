@@ -12,6 +12,7 @@ use crate::gateway::{Attached, Routes, Writer, Written, drain_seconds, http_head
 use crate::http::{self, Route};
 use crate::inference::{self, find_inference, is_inference};
 use crate::listener::{Listener, Owner, find_pair, listeners, sets_of};
+use crate::names::peers_of;
 use crate::policy::{BackendPolicies, RoutePolicies, TlsPolicies, route_key};
 use crate::pool::{Pools, find_service};
 use crate::status::{Problem, StatusChange, condition, parent, stated};
@@ -474,6 +475,8 @@ fn finish(
     policies: route_policies,
     pools: Pools::new(world, tls, backend_policies, certificate),
     cookie_secret: hash(format!("cookies {} {uid}", world.secret).as_bytes()),
+    cluster_secret: hash(format!("cluster {} {uid}", world.secret).as_bytes()),
+    peers: format!("{}.{}.svc", peers_of(&draft.key.1), draft.key.0),
     files: draft.files.clone(),
   }
   .write();

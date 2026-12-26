@@ -581,3 +581,17 @@ fn a_pool_without_a_route_names_no_gateway() {
   let plan = plan(only_pool);
   assert_eq!(route_condition(&plan, "llm", "Accepted"), None);
 }
+
+#[test]
+fn the_copies_of_a_gateway_find_each_other_and_nobody_else() {
+  let route = route("a", "", "[{ backendRefs: [{ name: one, port: 80 }] }]");
+  let plan = plan(&route);
+  let config = config(&plan);
+  let cluster = &config["cluster"];
+  let from = cluster["members_from"].as_str().expect("a name");
+  assert!(from.ends_with("-limentin-peers.shop.svc:19148"), "{from}");
+  assert_eq!(cluster["same_config"], false);
+  // Another secret than that of the cookies, because every visitor sees what that one signs.
+  assert!(cluster["secret_file"].is_string());
+  assert_ne!(cluster["secret_file"], config["cookie_secret_file"]);
+}

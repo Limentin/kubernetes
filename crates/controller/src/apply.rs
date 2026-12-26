@@ -9,12 +9,12 @@ use kube::api::{Api, ApiResource, DeleteParams, DynamicObject, Patch, PatchParam
 use kube::core::GroupVersionKind;
 use kube::{Client, Error, Resource, ResourceExt};
 use limentin_kube_api::{GATEWAY_NAME, GROUP, INFERENCE_GROUP, OWN_GROUP};
-use limentin_kube_translate::{Key, Plan, StatusChange, World, key_of};
+use limentin_kube_translate::{Key, Plan, StatusChange, World, key_of, name_of, peers_of};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use crate::infra::{APPLIED, MANAGED_BY, OURS, Surroundings, name_of, objects};
+use crate::infra::{APPLIED, MANAGED_BY, OURS, Surroundings, objects};
 use crate::log::log;
 use crate::status::{shared, whole};
 
@@ -70,16 +70,18 @@ impl Writer {
       for object in objects(key, gateway, &self.around) {
         let kind = object.get("kind").and_then(Value::as_str);
         let kind = kind.unwrap_or_default().to_owned();
+        let name = object.pointer("/metadata/name").and_then(Value::as_str);
+        let name = name.unwrap_or_default().to_owned();
         let hash = object
           .pointer("/metadata/annotations")
           .and_then(|all| all.get(APPLIED));
         let hash = hash.and_then(Value::as_str).unwrap_or_default().to_owned();
         let is_missing = match kind.as_str() {
           "Deployment" => !deployments.iter().any(|one| key_of(&one.metadata) == place),
-          "Service" => world.services.get(&place.0, &place.1).is_none(),
+          "Service" => world.services.get(&place.0, &name).is_none(),
           _ => false,
         };
-        let name = (kind, place.clone());
+        let name = (kind, (place.0.clone(), name));
         let is_done = self
           .applied
           .get(&name)
@@ -143,6 +145,15 @@ impl Writer {
         key.0, key.1
       ));
       is_good &= self.delete::<Service>(&key).await;
+      let gateway = deployment.owner_references().first();
+      let gateway = gateway.map(|owner| owner.name.as_str());
+      let peers = peers_of(gateway.unwrap_or_default());
+      is_good &= self
+        .delete::<Service>(&(key.0.clone(), peers.clone()))
+        .await;
+      self
+        .applied
+        .retain(|(_, one), _| one.0 != key.0 || one.1 != peers);
       is_good &= self.delete::<PodDisruptionBudget>(&key).await;
       is_good &= self.delete::<Deployment>(&key).await;
       is_good &= self.delete::<ServiceAccount>(&key).await;

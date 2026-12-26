@@ -19,14 +19,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kube::Client;
 use limentin_kube_api::wire::{self, CONTROLLER_PORT};
-use limentin_kube_translate::{GatewayPlan, World, translate};
+use limentin_kube_translate::{GatewayPlan, World, name_of, translate};
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::agents::{Agents, Offer, Offers};
 use crate::apply::{Writer, addresses};
 use crate::authority::Authority;
-use crate::infra::{Surroundings, name_of};
+use crate::infra::Surroundings;
 use crate::leader::{Me, take_part};
 use crate::log::log;
 use crate::serve::Server;

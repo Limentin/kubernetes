@@ -11,4 +11,6 @@ target/debug/limentin-kubernetes crds | cmp - chart/files/crds.yaml ||
 if command -v helm >/dev/null; then
   helm lint --quiet chart
   helm template limentin chart --kube-version 1.33.0 >/dev/null
+else
+  echo "helm isn't here, so nobody checked the chart"
 fi

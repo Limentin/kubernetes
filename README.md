@@ -42,7 +42,7 @@ For the rest there are three objects of our own, in the group `limentin.io/v1alp
 
 - **When something is wrong,** the status of the object says what: `kubectl describe httproute shop`. One wrong rule is left out and the others keep working. A config that a gateway refuses is never used, and the last good one stays.
 - **The controller may be gone** for as long as it likes. The gateways go on. Changes wait, and so do new copies, which need their first config from it.
-- **Limits count for each copy.** With three copies, a client can get three times as much.
-- **WebRTC needs `replicas: 1`** for now: another copy wouldn't know the call when its media arrives. Sharing that is step 18 of the plan.
+- **Limits count for all copies together,** except requests at the same time. The copies talk to each other over port 19148, TCP and UDP: a `NetworkPolicy` has to allow that.
+- **WebRTC with more than one copy** hasn't been tried in a cluster yet. The copies know each other's calls.
 - **Addresses of clients** are right, because the service has `externalTrafficPolicy: Local`. Behind a load balancer that hides them, they are its own.
 - **Only IPv4** to clients so far. Pods may have IPv6.

@@ -19,6 +19,8 @@ use crate::world::age;
 pub const RUN_FOLDER: &str = "/run/limentin";
 /// The metrics of the gateway, for everybody in the cluster.
 pub const METRICS_PORT: u16 = 19_145;
+/// Where the copies of a gateway talk to each other, over TCP and UDP.
+pub const PEER_PORT: u16 = 19_148;
 /// The connections of one copy. Each needs some memory, and a gateway without a limit can be
 /// filled by anyone.
 const MOST_CONNECTIONS: u32 = 50_000;
@@ -51,6 +53,10 @@ pub(crate) struct Writer<'a, 'b> {
   pub files: Files,
   /// Signs the cookies of sticky visitors. All copies of the gateway have the same.
   pub cookie_secret: String,
+  /// Copies that know it belong together.
+  pub cluster_secret: String,
+  /// The name in DNS of all copies.
+  pub peers: String,
 }
 
 /// What a gateway needs to run.
@@ -122,6 +128,16 @@ impl<'a> Writer<'a, '_> {
     let metrics = json!({ "listen": format!("0.0.0.0:{METRICS_PORT}") });
     if !ports.contains(&(METRICS_PORT, false)) {
       put("metrics", metrics);
+    }
+    if !ports.contains(&(PEER_PORT, false)) && !ports.contains(&(PEER_PORT, true)) {
+      let secret = self.files.add(self.cluster_secret.as_bytes(), "secret");
+      let cluster = json!({
+        "secret_file": secret,
+        "members_from": format!("{}:{PEER_PORT}", self.peers),
+        // Each has its config from the controller.
+        "same_config": false,
+      });
+      put("cluster", cluster);
     }
     if self.parameters.access_log {
       put("access_logs", json!([{}]));

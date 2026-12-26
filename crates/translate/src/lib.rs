@@ -12,6 +12,7 @@ mod host;
 mod http;
 mod inference;
 mod listener;
+mod names;
 mod plan;
 mod policy;
 mod pool;
@@ -20,7 +21,8 @@ mod text;
 mod world;
 
 pub use files::{FOLDER, Files};
-pub use gateway::{METRICS_PORT, RUN_FOLDER};
+pub use gateway::{METRICS_PORT, PEER_PORT, RUN_FOLDER};
+pub use names::{name_of, peers_of, short_hash};
 pub use plan::{GatewayPlan, Plan, translate};
 pub use status::StatusChange;
 pub use world::{Key, Objects, Report, World, key_of};

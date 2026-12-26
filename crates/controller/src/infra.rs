@@ -3,9 +3,10 @@
 
 use limentin_kube_api::wire::{AGENT_PORT, AUDIENCE, CONTROLLER_PORT};
 use limentin_kube_api::{GATEWAY_NAME, ServiceType};
-use limentin_kube_translate::{GatewayPlan, Key, METRICS_PORT, RUN_FOLDER};
+use limentin_kube_translate::{
+  GatewayPlan, Key, METRICS_PORT, PEER_PORT, RUN_FOLDER, name_of, peers_of, short_hash,
+};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 /// A label on everything that the controller made.
 pub(crate) const MANAGED_BY: &str = "app.kubernetes.io/managed-by";
@@ -31,26 +32,6 @@ pub(crate) struct Surroundings {
   pub service: String,
   /// In PEM: whom the agents have to believe.
   pub authority: String,
-}
-
-/// The name of everything that belongs to a gateway. A gateway can have a longer name than a
-/// service may have.
-pub(crate) fn name_of(gateway: &str) -> String {
-  const END: &str = "-limentin";
-  // The name of a service begins with a letter and has no dots.
-  let is_name = !gateway.contains('.') && gateway.starts_with(|c: char| c.is_ascii_lowercase());
-  if gateway.len() + END.len() <= LONGEST_LABEL && is_name {
-    return format!("{gateway}{END}");
-  }
-  let start: String = gateway.chars().take(40).collect();
-  let start = start.replace('.', "-");
-  let hash = short_hash(gateway);
-  format!("g-{}-{hash}{END}", start.trim_end_matches('-'))
-}
-
-fn short_hash(text: &str) -> String {
-  let digest = Sha256::digest(text.as_bytes());
-  digest.iter().take(5).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The value of a label has less room than a name.
@@ -122,6 +103,16 @@ pub(crate) fn objects(key: &Key, plan: &GatewayPlan, around: &Surroundings) -> V
       "spec": service(&selector, plan),
     }));
   }
+  let mut metadata = metadata;
+  if let Some(name) = metadata.get_mut("name") {
+    *name = json!(peers_of(gateway));
+  }
+  objects.push(json!({
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": metadata,
+    "spec": peers(&selector),
+  }));
   for object in &mut objects {
     let hash = short_hash(&object.to_string());
     if let Some(annotations) = object
@@ -132,6 +123,21 @@ pub(crate) fn objects(key: &Key, plan: &GatewayPlan, around: &Surroundings) -> V
     }
   }
   objects
+}
+
+/// A name in DNS for all copies, by which they find each other.
+fn peers(selector: &Value) -> Value {
+  let port = |protocol: &str| {
+    let name = format!("peers-{}", protocol.to_lowercase());
+    json!({ "name": name, "port": PEER_PORT, "protocol": protocol })
+  };
+  json!({
+    "clusterIP": "None",
+    "selector": selector,
+    // One that starts asks the others for what they know, before it is ready.
+    "publishNotReadyAddresses": true,
+    "ports": [port("TCP"), port("UDP")],
+  })
 }
 
 fn service(selector: &Value, plan: &GatewayPlan) -> Value {
@@ -307,10 +313,11 @@ mod tests {
       &format!("{}-b", "a".repeat(39)),
       "1",
     ] {
-      let name = name_of(gateway);
-      assert!(name.len() <= LONGEST_LABEL, "{name}");
-      assert!(name.starts_with(|c: char| c.is_ascii_lowercase()), "{name}");
-      assert!(!name.contains('.') && !name.contains("--"), "{name}");
+      for name in [name_of(gateway), peers_of(gateway)] {
+        assert!(name.len() <= LONGEST_LABEL, "{name}");
+        assert!(name.starts_with(|c: char| c.is_ascii_lowercase()), "{name}");
+        assert!(!name.contains('.') && !name.contains("--"), "{name}");
+      }
       assert!(label_of(gateway).len() <= LONGEST_LABEL);
     }
     assert_ne!(name_of(&long), name_of(&"a".repeat(252)));
