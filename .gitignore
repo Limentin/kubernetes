@@ -1,0 +1,5 @@
+/target/
+/image/
+.DS_Store
+*.pem
+*.key

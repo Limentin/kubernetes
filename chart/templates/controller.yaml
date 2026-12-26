@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "limentin.name" . }}
+  labels: {{- include "limentin.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels: {{- include "limentin.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "limentin.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "limentin.name" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: controller
+          image: {{ include "limentin.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [controller]
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: LIMENTIN_NAME
+              value: {{ include "limentin.name" . }}
+            - name: LIMENTIN_IMAGE
+              value: {{ include "limentin.image" . }}
+            - name: LIMENTIN_PULL_POLICY
+              value: {{ .Values.image.pullPolicy }}
+            - name: LIMENTIN_PULL_SECRETS
+              value: {{ join "," .Values.imagePullSecrets | quote }}
+          ports:
+            - name: agents
+              containerPort: 19147
+          # It listens once it has seen the whole cluster.
+          startupProbe:
+            tcpSocket: { port: agents }
+            periodSeconds: 2
+            failureThreshold: 90
+          readinessProbe:
+            tcpSocket: { port: agents }
+          livenessProbe:
+            tcpSocket: { port: agents }
+            periodSeconds: 20
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "limentin.selector" . | nindent 14 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "limentin.name" . }}
+  labels: {{- include "limentin.labels" . | nindent 4 }}
+spec:
+  # Only the copy that leads has this label, so every gateway hears the same.
+  selector:
+    {{- include "limentin.selector" . | nindent 4 }}
+    limentin.io/role: leader
+  ports:
+    - name: agents
+      port: 19147
+      targetPort: agents
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "limentin.name" . }}
+  labels: {{- include "limentin.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "limentin.selector" . | nindent 6 }}

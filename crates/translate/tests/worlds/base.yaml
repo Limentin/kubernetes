@@ -1,0 +1,64 @@
+# What every test has: a class, two namespaces, and services with pods.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: { name: limentin, generation: 1 }
+spec: { controllerName: limentin.io/gateway-controller }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: shop, labels: { kubernetes.io/metadata.name: shop } }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: other, labels: { kubernetes.io/metadata.name: other } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: one, namespace: shop }
+spec: { ports: [{ name: web, port: 80, targetPort: 8080 }] }
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: { name: one-a, namespace: shop, labels: { kubernetes.io/service-name: one } }
+addressType: IPv4
+ports: [{ name: web, port: 8080, protocol: TCP }]
+endpoints:
+  - { addresses: [10.0.0.1], conditions: { ready: true } }
+  - { addresses: [10.0.0.2], conditions: { ready: false, serving: true, terminating: true } }
+  - { addresses: [10.0.0.3], conditions: { ready: false } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: two, namespace: shop }
+spec: { ports: [{ name: web, port: 80, targetPort: 8080 }] }
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: { name: two-a, namespace: shop, labels: { kubernetes.io/service-name: two } }
+addressType: IPv4
+ports: [{ name: web, port: 8080, protocol: TCP }]
+endpoints: [{ addresses: [10.0.1.1], conditions: { ready: true } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: empty, namespace: shop }
+spec: { ports: [{ name: web, port: 80, targetPort: 8080 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: far, namespace: other }
+spec: { ports: [{ name: web, port: 80, targetPort: 8080 }] }
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: { name: far-a, namespace: other, labels: { kubernetes.io/service-name: far } }
+addressType: IPv4
+ports: [{ name: web, port: 8080, protocol: TCP }]
+endpoints: [{ addresses: [10.0.2.1], conditions: { ready: true } }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: main, namespace: shop, uid: main-uid, generation: 3 }
+spec:
+  gatewayClassName: limentin
+  listeners: [{ name: web, protocol: HTTP, port: 80 }]

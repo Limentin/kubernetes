@@ -1,0 +1,33 @@
+# The image with the controller, the agent and the gateway in it.
+image:
+  repository: limentin
+  # Empty means the version of the chart.
+  tag: ""
+  pullPolicy: IfNotPresent
+# Names of secrets, in the namespace of whoever pulls: the controller, and each gateway.
+imagePullSecrets: []
+
+# One copy of the controller writes, the others are ready to take over. Without any of them,
+# the gateways go on with the config that they have.
+replicas: 2
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 1Gi }
+
+# A class that gateways can name. Without it, make your own with the controller name
+# `limentin.io/gateway-controller`.
+gatewayClass:
+  create: true
+  name: limentin
+  # What its gateways have in common, as in the spec of a GatewayParameters.
+  parameters: {}
+
+# The definitions of BackendPolicy, RoutePolicy and GatewayParameters. They stay when the chart
+# is removed, because the cluster would delete every object of these kinds with them.
+crds:
+  install: true
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

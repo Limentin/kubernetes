@@ -1,0 +1,26 @@
+{{- if .Values.gatewayClass.create }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: {{ .Values.gatewayClass.name }}
+  labels: {{- include "limentin.labels" . | nindent 4 }}
+spec:
+  controllerName: limentin.io/gateway-controller
+  {{- if .Values.gatewayClass.parameters }}
+  parametersRef:
+    group: limentin.io
+    kind: GatewayParameters
+    name: {{ .Values.gatewayClass.name }}
+    namespace: {{ .Release.Namespace }}
+  {{- end }}
+{{- if .Values.gatewayClass.parameters }}
+---
+apiVersion: limentin.io/v1alpha1
+kind: GatewayParameters
+metadata:
+  name: {{ .Values.gatewayClass.name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "limentin.labels" . | nindent 4 }}
+spec: {{- toYaml .Values.gatewayClass.parameters | nindent 2 }}
+{{- end }}
+{{- end }}

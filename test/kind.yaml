@@ -1,0 +1,8 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking: { ipFamily: ipv4 }
+nodes:
+  - role: control-plane
+    # For computers whose network can't reach the node itself, such as a Mac.
+    extraPortMappings:
+      - { containerPort: 30473, hostPort: 18473, listenAddress: 127.0.0.1 }

@@ -1,0 +1,70 @@
+# A shop with HTTPS: a redirect from HTTP, a limit for each visitor, and visitors that stay at one
+# pod. It needs a service `shop` and a secret `shop-certificate` of the type kubernetes.io/tls.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop
+spec:
+  gatewayClassName: limentin
+  infrastructure:
+    parametersRef: { group: limentin.io, kind: GatewayParameters, name: shop }
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: shop.example.com
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: shop.example.com
+      tls:
+        certificateRefs: [{ name: shop-certificate }]
+---
+# Leave `replicas` out when a HorizontalPodAutoscaler decides.
+apiVersion: limentin.io/v1alpha1
+kind: GatewayParameters
+metadata:
+  name: shop
+spec:
+  replicas: 2
+  http3: true
+  accessLog: true
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: to-https
+spec:
+  parentRefs: [{ name: shop, sectionName: http }]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: { scheme: https, statusCode: 301 }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop
+spec:
+  parentRefs: [{ name: shop, sectionName: https }]
+  rules:
+    - backendRefs: [{ name: shop, port: 80 }]
+---
+apiVersion: limentin.io/v1alpha1
+kind: RoutePolicy
+metadata:
+  name: shop
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: shop }]
+  limits: [{ requests: 20, seconds: 1, burst: 100 }]
+  maxRequestBytes: 8388608
+  compression: true
+---
+apiVersion: limentin.io/v1alpha1
+kind: BackendPolicy
+metadata:
+  name: shop
+spec:
+  targetRefs: [{ kind: Service, name: shop }]
+  sticky: { cookie: shop-seat, seconds: 3600 }
+  slowStartSeconds: 10

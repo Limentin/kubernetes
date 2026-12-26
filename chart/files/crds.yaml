@@ -1,0 +1,393 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  name: gatewayparameters.limentin.io
+spec:
+  group: limentin.io
+  names:
+    kind: GatewayParameters
+    plural: gatewayparameters
+    singular: gatewayparameters
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for GatewayParametersSpec via `CustomResource`
+        properties:
+          spec:
+            description: |-
+              How a gateway runs: named by `infrastructure.parametersRef` of a `Gateway`, or by
+              `parametersRef` of a `GatewayClass` for all of its gateways.
+            properties:
+              accessLog:
+                default: false
+                description: Writes one line of JSON for each request to the output of the container.
+                type: boolean
+              drainSeconds:
+                description: How long open requests may still take when a copy stops.
+                maximum: 3600.0
+                minimum: 1.0
+                nullable: true
+                type: integer
+              http3:
+                default: false
+                description: Answers over HTTP/3 too, on the UDP port with the same number.
+                type: boolean
+              replicas:
+                description: How many copies run. Leave it out when a HorizontalPodAutoscaler decides.
+                maximum: 1000.0
+                minimum: 0.0
+                nullable: true
+                type: integer
+              resources:
+                description: Requests and limits of the gateway itself, as in a container.
+                nullable: true
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              serviceType:
+                description: The kind of the service in front of the copies.
+                enum:
+                - LoadBalancer
+                - NodePort
+                - ClusterIP
+                - null
+                nullable: true
+                type: string
+              webRtc:
+                description: Lets the media of WebRTC calls in, for the routes whose policy has `webRtc`.
+                nullable: true
+                properties:
+                  port:
+                    description: The UDP port for the media of all calls.
+                    maximum: 65535.0
+                    minimum: 1.0
+                    type: integer
+                  public:
+                    description: The addresses at which clients reach that port.
+                    items:
+                      type: string
+                    maxItems: 4
+                    minItems: 1
+                    type: array
+                required:
+                - port
+                - public
+                type: object
+            type: object
+        required:
+        - spec
+        title: GatewayParameters
+        type: object
+    served: true
+    storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  name: backendpolicies.limentin.io
+spec:
+  group: limentin.io
+  names:
+    kind: BackendPolicy
+    plural: backendpolicies
+    singular: backendpolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for BackendPolicySpec via `CustomResource`
+        properties:
+          spec:
+            description: How the gateway talks to the pods of some services.
+            properties:
+              balance:
+                enum:
+                - RoundRobin
+                - LeastConnections
+                - Fastest
+                - Random
+                - null
+                nullable: true
+                type: string
+              connections:
+                description: The most requests for one pod at the same time.
+                maximum: 1000000.0
+                minimum: 1.0
+                nullable: true
+                type: integer
+              health:
+                description: Asks the pods itself, besides the readiness that Kubernetes knows.
+                nullable: true
+                properties:
+                  intervalSeconds:
+                    maximum: 3600.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                  path:
+                    description: Without it, a pod is healthy when it accepts a connection.
+                    nullable: true
+                    pattern: ^/[A-Za-z0-9/_.~-]*$
+                    type: string
+                  timeoutSeconds:
+                    maximum: 3600.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                type: object
+              passive:
+                description: A pod with this many failures in a row gets nothing for a while.
+                nullable: true
+                properties:
+                  failures:
+                    maximum: 1000.0
+                    minimum: 1.0
+                    type: integer
+                  pauseSeconds:
+                    maximum: 3600.0
+                    minimum: 1.0
+                    type: integer
+                required:
+                - failures
+                - pauseSeconds
+                type: object
+              queue:
+                description: Where requests wait when every pod has as many as it may.
+                nullable: true
+                properties:
+                  length:
+                    maximum: 100000.0
+                    minimum: 1.0
+                    type: integer
+                  timeoutSeconds:
+                    maximum: 3600.0
+                    minimum: 1.0
+                    type: integer
+                required:
+                - length
+                - timeoutSeconds
+                type: object
+              slowStartSeconds:
+                description: A new pod gets its full share only after this time.
+                maximum: 3600.0
+                minimum: 1.0
+                nullable: true
+                type: integer
+              sticky:
+                description: Sends a visitor to the same pod again, by a cookie of the gateway.
+                nullable: true
+                properties:
+                  cookie:
+                    pattern: ^[A-Za-z0-9_-]{1,64}$
+                    type: string
+                  seconds:
+                    maximum: 31536000.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                required:
+                - cookie
+                type: object
+              targetRefs:
+                description: The services in the same namespace. An older policy for the same service wins.
+                items:
+                  description: A service of the same namespace.
+                  properties:
+                    group:
+                      default: ''
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    sectionName:
+                      description: One rule of a route, by its name.
+                      nullable: true
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                maxItems: 16
+                minItems: 1
+                type: array
+            required:
+            - targetRefs
+            type: object
+          status:
+            description: 'As for the policies of the Gateway API: one entry for each gateway that it changes.'
+            nullable: true
+            properties:
+              ancestors:
+                default: []
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                maxItems: 16
+                type: array
+            type: object
+        required:
+        - spec
+        title: BackendPolicy
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  name: routepolicies.limentin.io
+spec:
+  group: limentin.io
+  names:
+    kind: RoutePolicy
+    plural: routepolicies
+    singular: routepolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for RoutePolicySpec via `CustomResource`
+        properties:
+          spec:
+            description: What the gateway does with the requests of some routes.
+            properties:
+              compression:
+                default: false
+                description: Packs answers for clients that ask for it.
+                type: boolean
+              idleSeconds:
+                description: How long a backend or a client may be silent.
+                maximum: 86400.0
+                minimum: 1.0
+                nullable: true
+                type: integer
+              limits:
+                default: []
+                description: All of them count, and the first that is used up refuses the request.
+                items:
+                  properties:
+                    burst:
+                      default: 0
+                      description: So many more may come at once.
+                      maximum: 1000000.0
+                      minimum: 0.0
+                      type: integer
+                    concurrent:
+                      description: At the same time.
+                      maximum: 1000000.0
+                      minimum: 1.0
+                      nullable: true
+                      type: integer
+                    header:
+                      description: 'Whom a limit is for: every address, or everybody with the same value of this header.'
+                      nullable: true
+                      pattern: ^[A-Za-z0-9-]{1,64}$
+                      type: string
+                    requests:
+                      description: In `seconds`.
+                      maximum: 1000000.0
+                      minimum: 1.0
+                      nullable: true
+                      type: integer
+                    seconds:
+                      default: 1
+                      maximum: 86400.0
+                      minimum: 1.0
+                      type: integer
+                  type: object
+                maxItems: 8
+                type: array
+              maxRequestBytes:
+                description: Longer bodies are refused with 413.
+                minimum: 1.0
+                nullable: true
+                type: integer
+              targetRefs:
+                description: |-
+                  `HTTPRoute` or `GRPCRoute` objects of the same namespace, or one rule of them by
+                  `sectionName`. A policy for a rule wins over one for its route, then the older one.
+                items:
+                  description: A service of the same namespace.
+                  properties:
+                    group:
+                      default: ''
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    sectionName:
+                      description: One rule of a route, by its name.
+                      nullable: true
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                maxItems: 16
+                minItems: 1
+                type: array
+              webRtc:
+                default: false
+                description: Announces the calls that this route sets up. The gateway needs `webRtc` in its parameters.
+                type: boolean
+              webTransport:
+                description: Lets WebTransport sessions through. The gateway needs `http3` in its parameters.
+                nullable: true
+                properties:
+                  datagramsPerSecond:
+                    maximum: 1000000.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                  idleSeconds:
+                    maximum: 86400.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                  streams:
+                    description: The most streams of one session at the same time.
+                    maximum: 10000.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                type: object
+            required:
+            - targetRefs
+            type: object
+          status:
+            description: 'As for the policies of the Gateway API: one entry for each gateway that it changes.'
+            nullable: true
+            properties:
+              ancestors:
+                default: []
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                maxItems: 16
+                type: array
+            type: object
+        required:
+        - spec
+        title: RoutePolicy
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
