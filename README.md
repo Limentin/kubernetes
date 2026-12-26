@@ -22,11 +22,13 @@ kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/re
 helm install limentin chart --namespace limentin --create-namespace --set image.repository=<registry>/limentin
 ```
 
-There is no public image yet: `./make-image.sh <registry>/limentin:0.1.0` builds one, with the engine in the folder next to this one. Then `examples/shop.yaml` shows a gateway with HTTPS, a limit and sticky visitors.
+There is no public image yet: `./make-image.sh <registry>/limentin:0.1.0` builds one, with the engine in the folder next to this one. For AI models, install [the object `InferencePool`](https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/tag/v1.6.2) too, before or after. Then `examples/shop.yaml` shows a gateway with HTTPS, a limit and sticky visitors.
 
 ## What works
 
 Everything in the standard channel of the Gateway API: `Gateway`, `ListenerSet`, `ReferenceGrant`, `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute` and `BackendTLSPolicy`. `test/conformance.sh` runs its official tests.
+
+An `HTTPRoute` can also name an `InferencePool`, for pods that run AI models. The gateway then asks the endpoint picker of that pool for each request. `examples/models.yaml` shows one, and `test/conformance.sh models` runs the official tests for it.
 
 For the rest there are three objects of our own, in the group `limentin.io/v1alpha1`. `kubectl explain` describes every field.
 

@@ -5,11 +5,13 @@
 //! unreadable. Here only the object with the unknown word is refused, with a status that says so.
 
 mod gateway;
+mod inference;
 mod policy;
 mod route;
 pub mod wire;
 
 pub use gateway::*;
+pub use inference::*;
 pub use policy::*;
 pub use route::*;
 

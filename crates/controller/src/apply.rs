@@ -8,7 +8,7 @@ use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use kube::api::{Api, ApiResource, DeleteParams, DynamicObject, Patch, PatchParams};
 use kube::core::GroupVersionKind;
 use kube::{Client, Error, Resource, ResourceExt};
-use limentin_kube_api::{GATEWAY_NAME, GROUP, OWN_GROUP};
+use limentin_kube_api::{GATEWAY_NAME, GROUP, INFERENCE_GROUP, OWN_GROUP};
 use limentin_kube_translate::{Key, Plan, StatusChange, World, key_of};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -295,12 +295,19 @@ impl Write {
           "TCPRoute" => now(world.tcp_routes.get(namespace, name), |one| {
             value(one.status.as_ref())
           }),
+          "InferencePool" => now(world.inference_pools.get(namespace, name), |one| {
+            value(one.status.as_ref())
+          }),
           _ => now(world.udp_routes.get(namespace, name), |one| {
             value(one.status.as_ref())
           }),
         }?;
         let new = shared(&old, "parents", "parentRef", parents)?;
-        (GROUP, "v1", *kind, key.clone(), new, seen)
+        let group = match *kind {
+          "InferencePool" => INFERENCE_GROUP,
+          _ => GROUP,
+        };
+        (group, "v1", *kind, key.clone(), new, seen)
       }
       StatusChange::Policy {
         kind,

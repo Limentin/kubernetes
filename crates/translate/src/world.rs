@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Secret, Service};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Pod, Secret, Service};
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use kube::Resource;
 use limentin_kube_api::{
   BackendPolicy, BackendTlsPolicy, Gateway, GatewayClass, GatewayParameters, GrpcRoute, HttpRoute,
-  ListenerSet, ReferenceGrant, RoutePolicy, TcpRoute, TlsRoute, UdpRoute,
+  InferencePool, ListenerSet, ReferenceGrant, RoutePolicy, TcpRoute, TlsRoute, UdpRoute,
 };
 
 /// The namespace and the name of an object. Without a namespace, the first is empty.
@@ -73,6 +73,9 @@ pub struct World {
   pub parameters: Objects<GatewayParameters>,
   pub backend_policies: Objects<BackendPolicy>,
   pub route_policies: Objects<RoutePolicy>,
+  pub inference_pools: Objects<InferencePool>,
+  /// Only when the cluster knows inference pools.
+  pub pods: Objects<Pod>,
   pub services: Objects<Service>,
   pub slices: Objects<EndpointSlice>,
   pub secrets: Objects<Secret>,

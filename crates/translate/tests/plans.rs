@@ -469,3 +469,115 @@ spec:
   let accepted = route_condition(&plan, "a", "Accepted");
   assert_eq!(accepted.as_deref(), Some("True Accepted"));
 }
+
+/// Two pods with a model server each, one that isn't ready, and somebody else's.
+const MODELS: &str = "---
+apiVersion: v1
+kind: Pod
+metadata: { name: m1, namespace: shop, labels: { app: llm, x: y } }
+status: { podIP: 10.0.1.1, conditions: [{ type: Ready, status: 'True' }] }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: m2, namespace: shop, labels: { app: llm }, deletionTimestamp: '2026-01-01T00:00:00Z' }
+status: { podIP: 10.0.1.2, conditions: [{ type: Ready, status: 'True' }] }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: m3, namespace: shop, labels: { app: llm } }
+status: { podIP: 10.0.1.3, conditions: [{ type: Ready, status: 'False' }] }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: m4, namespace: other, labels: { app: llm } }
+status: { podIP: 10.0.1.4, conditions: [{ type: Ready, status: 'True' }] }
+";
+
+/// A pool of them, and a route to it.
+fn models(spec: &str) -> String {
+  let route = route(
+    "a",
+    "",
+    "[{ backendRefs: [{ group: inference.networking.k8s.io, kind: InferencePool, name: llm }] }]",
+  );
+  format!(
+    "{MODELS}---
+apiVersion: inference.networking.k8s.io/v1
+kind: InferencePool
+metadata: {{ name: llm, namespace: shop }}
+spec: {{ selector: {{ matchLabels: {{ app: llm }} }}, targetPorts: [{{ number: 8000 }}], {spec} }}
+{route}"
+  )
+}
+
+fn pool<'a>(config: &'a Value, start: &str) -> Option<&'a Value> {
+  let mut pools = config["pools"].as_array()?.iter();
+  pools.find(|pool| {
+    pool["name"]
+      .as_str()
+      .is_some_and(|name| name.starts_with(start))
+  })
+}
+
+#[test]
+fn an_inference_pool_has_its_pods_and_its_picker() {
+  let plan = plan(&models(
+    "endpointPickerRef: { name: one, port: { number: 80 }, failureMode: FailOpen }",
+  ));
+  let config = config(&plan);
+  let models = pool(&config, "shop-llm-ai").expect("a pool");
+  assert_eq!(
+    models["servers"],
+    json!([
+      { "address": "10.0.1.1:8000", "state": "enabled" },
+      { "address": "10.0.1.2:8000", "state": "drain" },
+    ])
+  );
+  let picker = pool(&config, "shop-one-picker").expect("a picker");
+  assert_eq!(
+    models["picker"],
+    json!({ "pool": picker["name"], "open": true })
+  );
+  assert_eq!(picker["tls"]["verify"], false);
+  for kind in ["Accepted", "ResolvedRefs"] {
+    let resolved = route_condition(&plan, "a", kind);
+    assert_eq!(resolved.as_deref(), Some(format!("True {kind}").as_str()));
+    let resolved = route_condition(&plan, "llm", kind);
+    assert_eq!(resolved.as_deref(), Some(format!("True {kind}").as_str()));
+  }
+}
+
+#[test]
+fn without_its_picker_a_pool_is_closed_or_open() {
+  let status = |spec: &str| {
+    let plan = plan(&models(spec));
+    let config = config(&plan);
+    let rules = rules(&config, None, "/");
+    let resolved = route_condition(&plan, "llm", "ResolvedRefs");
+    (
+      rules[0]["answer"]["status"].as_u64(),
+      resolved.unwrap_or_default(),
+    )
+  };
+  // Nobody is meant to choose, so the gateway does.
+  assert_eq!(status(""), (None, "True ResolvedRefs".to_owned()));
+  let empty = "endpointPickerRef: { name: empty, port: { number: 80 }";
+  assert_eq!(status(&format!("{empty} }}")).0, Some(503));
+  assert_eq!(
+    status(&format!("{empty}, failureMode: FailOpen }}")).0,
+    None
+  );
+  let (answer, resolved) = status("endpointPickerRef: { name: gone, port: { number: 80 } }");
+  assert_eq!(
+    (answer, resolved.as_str()),
+    (Some(500), "False InvalidExtensionRef")
+  );
+}
+
+#[test]
+fn a_pool_without_a_route_names_no_gateway() {
+  let all = models("");
+  let (only_pool, _) = all.rsplit_once("---").expect("a route");
+  let plan = plan(only_pool);
+  assert_eq!(route_condition(&plan, "llm", "Accepted"), None);
+}

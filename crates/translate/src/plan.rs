@@ -10,6 +10,7 @@ use crate::attach::{Head, attach, leads_to};
 use crate::files::{Files, hash};
 use crate::gateway::{Attached, Routes, Writer, Written, drain_seconds, http_head, sorted};
 use crate::http::{self, Route};
+use crate::inference::{self, find_inference, is_inference};
 use crate::listener::{Listener, Owner, find_pair, listeners, sets_of};
 use crate::policy::{BackendPolicies, RoutePolicies, TlsPolicies, route_key};
 use crate::pool::{Pools, find_service};
@@ -145,7 +146,8 @@ pub fn translate(world: &World) -> Plan {
       routes: Routes::default(),
     });
   }
-  add_routes(world, &mut drafts, &mut plan.statuses);
+  let users = add_routes(world, &mut drafts, &mut plan.statuses);
+  plan.statuses.extend(inference::statuses(world, &users));
 
   // Which gateways use a service, or a route. Their policies say so.
   let mut users: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
@@ -226,7 +228,13 @@ fn parameters(
 }
 
 /// Gives every route to the listeners that it names, and says in its status how that went.
-fn add_routes<'a>(world: &'a World, drafts: &mut [Draft<'a>], statuses: &mut Vec<StatusChange>) {
+/// Returns which gateways have a route to an inference pool.
+fn add_routes<'a>(
+  world: &'a World,
+  drafts: &mut [Draft<'a>],
+  statuses: &mut Vec<StatusChange>,
+) -> BTreeMap<Key, BTreeSet<Key>> {
+  let mut users: BTreeMap<Key, BTreeSet<Key>> = BTreeMap::new();
   let mut requests: Vec<(Head<'a>, Route<'a>)> = Vec::new();
   let http = world.http_routes.iter();
   requests.extend(http.map(|route| (http_head(route), Route::Http(route))));
@@ -244,6 +252,9 @@ fn add_routes<'a>(world: &'a World, drafts: &mut [Draft<'a>], statuses: &mut Vec
     let places = place(world, &head, drafts, &health, statuses);
     for (number, places) in places {
       if let Some(draft) = drafts.get_mut(number) {
+        for pool in inference_pools(world, &head, route) {
+          users.entry(pool).or_default().insert(draft.key.clone());
+        }
         draft.routes.requests.push(Attached {
           route,
           head,
@@ -303,6 +314,21 @@ fn add_routes<'a>(world: &'a World, drafts: &mut [Draft<'a>], statuses: &mut Vec
       }
     }
   }
+  users
+}
+
+/// The inference pools that a route may send something to.
+fn inference_pools<'a>(
+  world: &'a World,
+  head: &Head<'a>,
+  route: Route<'a>,
+) -> impl Iterator<Item = Key> {
+  let (kind, namespace) = (head.kind, head.namespace());
+  let backends = route.backends().into_iter();
+  backends
+    .filter(move |one| is_inference(kind, one))
+    .filter_map(move |one| find_inference(world, kind, namespace, one).ok())
+    .map(|pool| key_of(&pool.metadata))
 }
 
 /// The listeners that a route gets, by the number of the draft.

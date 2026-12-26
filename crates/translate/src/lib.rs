@@ -10,6 +10,7 @@ mod gateway;
 mod headers;
 mod host;
 mod http;
+mod inference;
 mod listener;
 mod plan;
 mod policy;

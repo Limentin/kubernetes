@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Secret, Service};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Pod, Secret, Service};
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use kube::api::Api;
 use kube::runtime::reflector::{Store, store};
@@ -13,7 +13,8 @@ use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Client, Resource};
 use limentin_kube_api::{
   BackendPolicy, BackendTlsPolicy, GATEWAY_NAME, Gateway, GatewayClass, GatewayParameters,
-  GrpcRoute, HttpRoute, ListenerSet, ReferenceGrant, RoutePolicy, TcpRoute, TlsRoute, UdpRoute,
+  GrpcRoute, HttpRoute, InferencePool, ListenerSet, ReferenceGrant, RoutePolicy, TcpRoute,
+  TlsRoute, UdpRoute,
 };
 use limentin_kube_translate::{Objects, World};
 use serde::de::DeserializeOwned;
@@ -39,6 +40,9 @@ pub(crate) struct Watched {
   parameters: Store<GatewayParameters>,
   backend_policies: Store<BackendPolicy>,
   route_policies: Store<RoutePolicy>,
+  inference_pools: Store<InferencePool>,
+  /// Those that run, if there can be inference pools. Everything else is known from the slices.
+  pods: Store<Pod>,
   services: Store<Service>,
   slices: Store<EndpointSlice>,
   secrets: Store<Secret>,
@@ -60,29 +64,48 @@ impl Watcher {
     K: Resource<DynamicType = ()> + Clone + Debug + DeserializeOwned + Send + Sync + 'static,
     K::DynamicType: Eq + Hash,
   {
+    let api: Api<K> = Api::all(self.client.clone());
+    self.follow_if(api, settings, |_| {}).await
+  }
+
+  /// Follows them from when the cluster knows the kind of `needed`. `shorten` takes away what
+  /// nobody needs.
+  async fn follow_if<K, N>(
+    &self,
+    needed: Api<N>,
+    settings: watcher::Config,
+    shorten: fn(&mut K),
+  ) -> Store<K>
+  where
+    K: Resource<DynamicType = ()> + Clone + Debug + DeserializeOwned + Send + Sync + 'static,
+    K::DynamicType: Eq + Hash,
+    N: Resource<DynamicType = ()> + Clone + Debug + DeserializeOwned + Send + Sync + 'static,
+  {
     let (reader, writer) = store::<K>();
     let api: Api<K> = Api::all(self.client.clone());
     let changed = Arc::clone(&self.changed);
     let settings = settings.any_semantic();
     // A cluster without the newest version of the Gateway API lacks some kinds.
-    let is_known = is_known(&api).await;
+    let is_known = is_known(&needed).await;
     let first = reader.clone();
     tokio::spawn(async move {
       if !is_known {
         let kind = K::kind(&());
+        let missing = N::kind(&());
         log(&format!(
-          "the cluster doesn't know the kind {kind}, so there are none for now"
+          "the cluster doesn't know the kind {missing}, so no {kind} is read for now"
         ));
-        while !self::is_known(&api).await {
+        while !self::is_known(&needed).await {
           tokio::time::sleep(ASK_AGAIN).await;
         }
-        log(&format!("the cluster knows the kind {kind} now"));
+        log(&format!("the cluster knows the kind {} now", N::kind(&())));
       }
       let objects = watcher(api, settings)
         .default_backoff()
-        .modify(|object| {
+        .modify(move |object| {
           // They can be longer than everything else together.
           object.meta_mut().managed_fields = None;
+          shorten(object);
         })
         .reflect(writer);
       let mut objects = std::pin::pin!(objects);
@@ -120,7 +143,20 @@ impl Watched {
     // Other secrets are none of our business.
     let certificates = usual().fields("type=kubernetes.io/tls");
     let ours = usual().labels(GATEWAY_NAME);
+    let needed: Api<InferencePool> = Api::all(all.client.clone());
+    let running = usual().fields("status.phase=Running");
+    let pods = all.follow_if(needed, running, |pod: &mut Pod| {
+      pod.spec = None;
+      pod.metadata.annotations = None;
+      if let Some(status) = &mut pod.status {
+        status.container_statuses = None;
+        status.init_container_statuses = None;
+      }
+    });
+    let pods = pods.await;
     Self {
+      pods,
+      inference_pools: all.follow(usual()).await,
       classes: all.follow(usual()).await,
       gateways: all.follow(usual()).await,
       listener_sets: all.follow(usual()).await,
@@ -164,6 +200,8 @@ impl Watched {
       parameters: all(&self.parameters),
       backend_policies: all(&self.backend_policies),
       route_policies: all(&self.route_policies),
+      inference_pools: all(&self.inference_pools),
+      pods: all(&self.pods),
       services: all(&self.services),
       slices: all(&self.slices),
       secrets: all(&self.secrets),

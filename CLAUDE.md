@@ -9,6 +9,7 @@ cargo test -p limentin-kube-translate name   # while you work: the narrowest tes
 ./check.sh                                   # once, before you push: CI runs the same
 test/cluster.sh                              # a cluster on this machine with everything installed
 test/conformance.sh [test]                   # the official tests, all or one
+test/conformance.sh models [test]            # the same for InferencePool
 ```
 
 `check.sh` needs the program of the engine: `../engine/target/*/limentin`, or its path in `LIMENTIN`.

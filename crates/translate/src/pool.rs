@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use k8s_openapi::api::core::v1::{Service, ServicePort};
 use k8s_openapi::api::discovery::v1::EndpointSlice;
-use limentin_kube_api::{BackendPolicySpec, Balance, GROUP, ObjectRef, Retry};
+use limentin_kube_api::{BackendPolicySpec, Balance, GROUP, InferencePool, ObjectRef, Retry};
 use serde_json::{Map, Value, json};
 
 use crate::duration;
 use crate::files::{Files, short_hash};
+use crate::inference::{self, find_inference, find_picker, is_inference};
 use crate::policy::{BackendPolicies, TlsPolicies};
 use crate::status::Problem;
 use crate::world::{Key, Named, World, key_of};
@@ -36,6 +37,19 @@ pub(crate) enum Use {
   /// The same, with TLS of the client inside.
   TlsPassed,
   Udp,
+}
+
+/// What is wrong with a reference of a route.
+pub(crate) fn check_backend(
+  world: &World,
+  route_kind: &str,
+  namespace: &str,
+  reference: &ObjectRef,
+) -> Result<(), Problem> {
+  if is_inference(route_kind, reference) {
+    return find_inference(world, route_kind, namespace, reference).map(drop);
+  }
+  find_service(world, route_kind, namespace, reference).map(drop)
 }
 
 /// The service behind a reference of a route, and its port.
@@ -137,35 +151,24 @@ impl<'a> Pools<'a> {
     retry: Option<&Retry>,
     files: &mut Files,
   ) -> Target {
+    if is_inference(route_kind, reference) {
+      return match find_inference(self.world, route_kind, namespace, reference) {
+        Ok(pool) => self.inference(pool, retry, files),
+        Err(_) => Target::Wrong,
+      };
+    }
     let Ok((service, port)) = find_service(self.world, route_kind, namespace, reference) else {
       return Target::Wrong;
     };
     let key = key_of(&service.metadata);
     self.services.insert(key.clone());
-    let servers = servers(
-      self.slices.get(&key).map_or(&[][..], Vec::as_slice),
-      port.name.as_deref().unwrap_or(""),
-    );
+    let slices = self.slices.get(&key).map_or(&[][..], Vec::as_slice);
+    let servers = servers(slices, port.name.as_deref().unwrap_or(""));
     let mut pool = Map::new();
     if what_for != Use::TlsPassed && what_for != Use::Udp {
-      match self.tls.of(&key, port.name.as_deref()) {
-        None => {}
-        Some(Err(())) => return Target::Wrong,
-        Some(Ok(validation)) => {
-          let mut tls = Map::new();
-          tls.insert("name".to_owned(), json!(validation.host));
-          if !validation.names.is_empty() {
-            tls.insert("names".to_owned(), json!(validation.names));
-          }
-          if let Some(pem) = &validation.authorities {
-            tls.insert("authorities".to_owned(), json!(files.add(pem, "pem")));
-          }
-          if let Some((chain, private)) = &self.certificate {
-            tls.insert("certificate".to_owned(), json!(chain));
-            tls.insert("key".to_owned(), json!(private));
-          }
-          pool.insert("tls".to_owned(), Value::Object(tls));
-        }
+      match self.tls_of(&key, port, files) {
+        Ok(tls) => pool.extend(tls.map(|tls| ("tls".to_owned(), tls))),
+        Err(()) => return Target::Wrong,
       }
     }
     if servers.is_empty() {
@@ -183,17 +186,6 @@ impl<'a> Pools<'a> {
       most = policy.connections;
       add_policy(&mut pool, policy, what_for);
     }
-    let servers: Vec<Value> = servers
-      .into_iter()
-      .take(MOST_SERVERS)
-      .map(|(address, state)| {
-        let mut server = json!({ "address": address, "state": state });
-        if let (Some(most), Some(server)) = (most, server.as_object_mut()) {
-          server.insert("connections".to_owned(), json!(most));
-        }
-        server
-      })
-      .collect();
     // The name depends on everything but the servers. So a pool stays the same one, with its
     // counts and its open connections, while pods come and go.
     let what = format!("{what_for:?} {key:?} {} {pool:?}", port.port);
@@ -202,7 +194,101 @@ impl<'a> Pools<'a> {
       what.as_bytes(),
     );
     pool.insert("name".to_owned(), json!(name));
-    pool.insert("servers".to_owned(), json!(servers));
+    pool.insert("servers".to_owned(), servers_of_pool(servers, most));
+    self.made.insert(name.clone(), Value::Object(pool));
+    Target::Pool(name)
+  }
+
+  /// How a service wants TLS, if a policy says so. An error is a policy that can't be used.
+  fn tls_of(&self, key: &Key, port: &ServicePort, files: &mut Files) -> Result<Option<Value>, ()> {
+    let Some(validation) = self.tls.of(key, port.name.as_deref()) else {
+      return Ok(None);
+    };
+    let validation = validation?;
+    let mut tls = Map::new();
+    tls.insert("name".to_owned(), json!(validation.host));
+    if !validation.names.is_empty() {
+      tls.insert("names".to_owned(), json!(validation.names));
+    }
+    if let Some(pem) = &validation.authorities {
+      tls.insert("authorities".to_owned(), json!(files.add(pem, "pem")));
+    }
+    if let Some((chain, private)) = &self.certificate {
+      tls.insert("certificate".to_owned(), json!(chain));
+      tls.insert("key".to_owned(), json!(private));
+    }
+    Ok(Some(Value::Object(tls)))
+  }
+
+  /// A pool of model servers, and the one of the program that chooses among them.
+  fn inference(
+    &mut self,
+    from: &InferencePool,
+    retry: Option<&Retry>,
+    files: &mut Files,
+  ) -> Target {
+    let key = key_of(&from.metadata);
+    let servers = inference::servers(self.world, from);
+    let picker = match find_picker(self.world, from) {
+      Ok(None) => None,
+      Ok(Some((service, port))) => Some(self.picker(service, port, files)),
+      Err(_) => return Target::Wrong,
+    };
+    let mode = from.spec.endpoint_picker_ref.as_ref();
+    let is_open = mode.and_then(|picker| picker.failure_mode.as_deref()) == Some("FailOpen");
+    let mut pool = Map::new();
+    // For when nobody else chooses. Answers of models take very different times.
+    pool.insert("balance".to_owned(), json!("least-connections"));
+    match picker {
+      Some(Target::Pool(picker)) => {
+        let picker = json!({ "pool": picker, "open": is_open });
+        pool.insert("picker".to_owned(), picker);
+      }
+      Some(target) if !is_open => return target,
+      _ => {}
+    }
+    if servers.is_empty() {
+      return Target::Nobody;
+    }
+    if from.spec.app_protocol.as_deref() == Some("kubernetes.io/h2c") {
+      pool.insert("http2".to_owned(), json!(true));
+    }
+    if let Some(retry) = retry {
+      pool.insert("retry".to_owned(), retries(retry));
+    }
+    let what = format!("inference {key:?} {pool:?}");
+    let name = name(&format!("{}-{}-ai", key.0, key.1), what.as_bytes());
+    pool.insert("name".to_owned(), json!(name));
+    pool.insert("servers".to_owned(), servers_of_pool(servers, None));
+    self.made.insert(name.clone(), Value::Object(pool));
+    Target::Pool(name)
+  }
+
+  fn picker(&mut self, service: &Service, port: &ServicePort, files: &mut Files) -> Target {
+    let key = key_of(&service.metadata);
+    self.services.insert(key.clone());
+    let slices = self.slices.get(&key).map_or(&[][..], Vec::as_slice);
+    let servers = servers(slices, port.name.as_deref().unwrap_or(""));
+    let mut pool = Map::from_iter([("http2".to_owned(), json!(true))]);
+    match self.tls_of(&key, port, files) {
+      Ok(Some(tls)) => {
+        pool.insert("tls".to_owned(), tls);
+      }
+      // Pickers make a certificate for themselves at each start, which nobody can check. A
+      // `BackendTLSPolicy` for the service says how to do better.
+      Ok(None) if port.app_protocol.as_deref() != Some("kubernetes.io/h2c") => {
+        pool.insert("tls".to_owned(), json!({ "verify": false }));
+      }
+      Ok(None) => {}
+      Err(()) => return Target::Wrong,
+    }
+    if servers.is_empty() {
+      return Target::Nobody;
+    }
+    let what = format!("picker {key:?} {} {pool:?}", port.port);
+    let name = name(&format!("{}-{}-picker", key.0, key.1), what.as_bytes());
+    pool.insert("name".to_owned(), json!(name));
+    pool.insert("servers".to_owned(), servers_of_pool(servers, None));
     self.made.insert(name.clone(), Value::Object(pool));
     Target::Pool(name)
   }
@@ -210,6 +296,19 @@ impl<'a> Pools<'a> {
   pub fn into_config(self) -> Vec<Value> {
     self.made.into_values().collect()
   }
+}
+
+/// `most`: the requests at the same time for each.
+fn servers_of_pool(servers: BTreeMap<String, &'static str>, most: Option<u32>) -> Value {
+  let servers = servers.into_iter().take(MOST_SERVERS);
+  let servers = servers.map(|(address, state)| {
+    let mut server = json!({ "address": address, "state": state });
+    if let (Some(most), Some(server)) = (most, server.as_object_mut()) {
+      server.insert("connections".to_owned(), json!(most));
+    }
+    server
+  });
+  servers.collect()
 }
 
 /// A name for the config: readable, valid and different for every other `what`.

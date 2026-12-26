@@ -38,6 +38,8 @@ pub fn world(yaml: &str) -> World {
     parameters: of(&objects, "GatewayParameters"),
     backend_policies: of(&objects, "BackendPolicy"),
     route_policies: of(&objects, "RoutePolicy"),
+    inference_pools: of(&objects, "InferencePool"),
+    pods: of(&objects, "Pod"),
     services: of(&objects, "Service"),
     slices: of(&objects, "EndpointSlice"),
     secrets: of(&objects, "Secret"),

@@ -12,8 +12,9 @@ use crate::duration;
 use crate::files::{Files, short_hash};
 use crate::headers::{self, Headers};
 use crate::host::precision;
+use crate::inference::is_inference;
 use crate::policy::RoutePolicies;
-use crate::pool::{Pools, Target, Use, find_service};
+use crate::pool::{Pools, Target, Use, check_backend};
 use crate::status::Problem;
 use crate::text::{self, equals, fits, plain};
 use crate::world::{Key, World, age, key_of};
@@ -153,6 +154,13 @@ impl<'a> Route<'a> {
     }
   }
 
+  /// Everything that gets a part of the requests.
+  pub fn backends(self) -> Vec<&'a ObjectRef> {
+    let rules = self.rules().into_iter();
+    let backends = rules.flat_map(|rule| rule.backends);
+    backends.map(|backend| &backend.object).collect()
+  }
+
   fn rules(self) -> Vec<Rule<'a>> {
     match self {
       Self::Http(route) => {
@@ -287,8 +295,7 @@ pub(crate) fn check(world: &World, route: Route<'_>) -> Health {
       }
     }
     for object in objects {
-      let found = find_service(world, route.kind(), namespace, object);
-      resolved = resolved.and(found.map(|_| ()));
+      resolved = resolved.and(check_backend(world, route.kind(), namespace, object));
     }
     if let Err(problem) = rule.check() {
       count += 1;
@@ -406,6 +413,8 @@ pub(crate) struct Door {
   pub https: bool,
 }
 
+const MODEL_THINKS: u32 = 600;
+
 /// Everything that is needed to translate the rules of a route for one gateway.
 pub(crate) struct Compiler<'a, 'b> {
   pub pools: &'b mut Pools<'a>,
@@ -430,6 +439,11 @@ impl<'a> Compiler<'a, '_> {
       if matches.is_empty() {
         matches.push(Match::everything());
       }
+      // A model can think for a long time before it says anything.
+      let mut backends = rule.backends.iter();
+      let silent = backends
+        .any(|one| is_inference(route.kind(), &one.object))
+        .then_some(MODEL_THINKS);
       for one in matches {
         let steps = self.steps(route, &rule, &one.path, policy, door);
         let (kind, length) = match &one.path {
@@ -453,7 +467,7 @@ impl<'a> Compiler<'a, '_> {
           steps,
           options: Options {
             policy,
-            idle_seconds: idle(rule.timeouts),
+            idle_seconds: idle(rule.timeouts).or(silent),
           },
         });
         number += 1;
