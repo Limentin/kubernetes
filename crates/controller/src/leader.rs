@@ -35,6 +35,7 @@ pub(crate) fn take_part(client: Client, me: Me) -> watch::Receiver<bool> {
   tokio::spawn(async move {
     let leases: Api<Lease> = Api::namespaced(client.clone(), &me.namespace);
     let mut confirmed: Option<Instant> = None;
+    let mut is_labelled = true;
     loop {
       // Counted from before the question, because nobody knows when the answer was made.
       let asked = Instant::now();
@@ -51,14 +52,23 @@ pub(crate) fn take_part(client: Client, me: Me) -> watch::Receiver<bool> {
         } else {
           "another copy leads, this one waits"
         });
-        if let Err(error) = label(&client, &me, leads).await {
+        // Whoever stops leading stops writing at once, whatever becomes of the label.
+        if !leads && sender.send(false).is_err() {
+          return;
+        }
+        is_labelled = false;
+      }
+      if !is_labelled {
+        let labelled = timeout(RENEW, label(&client, &me, leads)).await;
+        if let Err(error) = labelled.map_or_else(|_| Err("no answer".to_owned()), said) {
           log(&format!("the label of this pod: {error}"));
           // Without it no agent finds this copy, so it tries again.
           confirmed = None;
           sleep(Duration::from_secs(1)).await;
           continue;
         }
-        if sender.send(leads).is_err() {
+        is_labelled = true;
+        if leads && sender.send(true).is_err() {
           return;
         }
       }
@@ -131,6 +141,10 @@ fn claim(old: Option<LeaseSpec>, me: &Me, now: Timestamp) -> LeaseSpec {
     lease_transitions: Some(if is_ours { changes } else { changes + 1 }),
     ..LeaseSpec::default()
   }
+}
+
+fn said(result: Result<(), Error>) -> Result<(), String> {
+  result.map_err(|error| error.to_string())
 }
 
 async fn label(client: &Client, me: &Me, leads: bool) -> Result<(), Error> {
