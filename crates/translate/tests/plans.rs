@@ -178,8 +178,8 @@ spec:
 
 #[test]
 fn a_certificate_is_for_the_host_of_its_listener() {
-  let made = certificate();
-  let secret = |key: String| secret(&made.cert.pem(), &key);
+  let made = certificate(&["elsewhere.example"]);
+  let secret = |key: String| secret("shop/cert", &made.cert.pem(), &key);
   let gateway = "---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -215,11 +215,13 @@ spec:
   }
 }
 
-fn secret(chain: &str, key: &str) -> String {
+/// `place` is its namespace and its name.
+fn secret(place: &str, chain: &str, key: &str) -> String {
+  let (namespace, name) = place.split_once('/').unwrap_or(("default", place));
   let data = json!({ "tls.crt": encode(chain), "tls.key": encode(key) });
   format!(
     "---
-{{ apiVersion: v1, kind: Secret, metadata: {{ name: cert, namespace: shop }}, \
+{{ apiVersion: v1, kind: Secret, metadata: {{ name: {name}, namespace: {namespace} }}, \
      type: kubernetes.io/tls, data: {data} }}
 "
   )
@@ -360,9 +362,13 @@ endpoints: [{ addresses: [10.0.0.9], conditions: { ready: true } }]
 
 #[test]
 fn sessions_and_calls_need_the_gateway_and_the_route() {
-  let made = certificate();
+  let made = certificate(&["elsewhere.example"]);
   let objects = |parameters: &str| {
-    let secret = secret(&made.cert.pem(), &made.signing_key.serialize_pem());
+    let secret = secret(
+      "shop/cert",
+      &made.cert.pem(),
+      &made.signing_key.serialize_pem(),
+    );
     let route = route("a", "", "[{ backendRefs: [{ name: one, port: 80 }] }]");
     format!(
       "{route}{secret}---
@@ -594,4 +600,184 @@ fn the_copies_of_a_gateway_find_each_other_and_nobody_else() {
   // Another secret than that of the cookies, because every visitor sees what that one signs.
   assert!(cluster["secret_file"].is_string());
   assert_ne!(cluster["secret_file"], config["cookie_secret_file"]);
+}
+
+/// A gateway with these listeners, which lets in what other namespaces add.
+fn gateway(listeners: &str) -> String {
+  format!(
+    "---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {{ name: main, namespace: shop, uid: main-uid, generation: 3 }}
+spec:
+  gatewayClassName: limentin
+  allowedListeners: {{ namespaces: {{ from: All }} }}
+  listeners: {listeners}
+"
+  )
+}
+
+/// Listeners that somebody else adds to it.
+fn listener_set(listeners: &str) -> String {
+  format!(
+    "---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata: {{ name: more, namespace: other, uid: more-uid, generation: 1 }}
+spec:
+  parentRef: {{ name: main, namespace: shop }}
+  listeners: {listeners}
+"
+  )
+}
+
+fn set_listener_reason(plan: &limentin_kube_translate::Plan) -> Option<String> {
+  let status = plan.statuses.iter().find_map(|status| match status {
+    StatusChange::ListenerSet { status, .. } => status.listeners.first(),
+    _ => None,
+  });
+  let mut conditions = status?.conditions.iter();
+  let accepted = conditions.find(|one| one.type_ == "Accepted")?;
+  Some(accepted.reason.clone())
+}
+
+#[test]
+fn a_certificate_of_somebody_else_does_no_harm() {
+  let pair = |place: &str, hosts: &[&str]| {
+    let made = certificate(hosts);
+    secret(place, &made.cert.pem(), &made.signing_key.serialize_pem())
+  };
+  let ours = gateway(
+    "[{ name: bank, protocol: HTTPS, port: 443, hostname: '*.bank.example', \
+       tls: { certificateRefs: [{ name: cert }] } }]",
+  );
+  let theirs = listener_set(
+    "[{ name: any, protocol: HTTPS, port: 443, \
+       tls: { certificateRefs: [{ name: first }, { name: second }] } }]",
+  );
+  // The gateway would refuse its whole config because of such names.
+  let strange = ["f*o.example", "a..b", "", ".", "**.a.example", "a.example."];
+  let mut names = vec!["login.bank.example", "good.example"];
+  names.extend(strange);
+  let route = route("a", "", "[{ backendRefs: [{ name: one, port: 80 }] }]");
+  let plan = plan(&format!(
+    "{ours}{theirs}{route}{}{}{}",
+    pair("shop/cert", &["bank.example"]),
+    pair("other/first", &["first.example"]),
+    pair("other/second", &names),
+  ));
+  let config = config(&plan);
+  let certificates = config["certificates"].as_array().expect("no certificates");
+  let mut serve: Vec<String> = certificates
+    .iter()
+    .map(|one| one["serve"].to_string())
+    .collect();
+  serve.sort();
+  // `login.bank.example` belongs to the listener of the gateway, which has a certificate for it.
+  assert_eq!(
+    serve,
+    [
+      r#"["*","first.example"]"#,
+      r#"["*.bank.example"]"#,
+      r#"["good.example"]"#
+    ]
+  );
+}
+
+#[test]
+fn nobody_takes_the_ports_that_the_gateway_needs() {
+  let http =
+    |port: u16, protocol: &str| format!("[{{ name: a, port: {port}, protocol: {protocol} }}]");
+  // The agent has it, so the gateway couldn't listen, and would keep its old config forever.
+  let own = plan(&gateway(&http(19146, "HTTP")));
+  let accepted = listener_condition(&own, "a", "Accepted");
+  assert_eq!(accepted.as_deref(), Some("False PortUnavailable"));
+  let udp = plan(&gateway(&http(19146, "UDP")));
+  let accepted = listener_condition(&udp, "a", "Accepted");
+  assert_eq!(accepted.as_deref(), Some("True Accepted"));
+
+  let main = gateway(&http(80, "HTTP"));
+  for (port, protocol, reason) in [
+    (19145, "HTTP", "PortUnavailable"),
+    (19146, "TCP", "PortUnavailable"),
+    (19148, "UDP", "PortUnavailable"),
+    (19147, "HTTP", "Accepted"),
+  ] {
+    let plan = plan(&format!("{main}{}", listener_set(&http(port, protocol))));
+    assert_eq!(
+      set_listener_reason(&plan).as_deref(),
+      Some(reason),
+      "{port}"
+    );
+    let config = config(&plan);
+    assert!(config["metrics"].is_object() && config["cluster"].is_object());
+  }
+}
+
+#[test]
+fn what_the_gateway_would_refuse_stays_out_of_its_config() {
+  let backend = "backendRefs: [{ name: one, port: 80 }]";
+  let good = format!("{{ matches: [{{ path: {{ value: /good }} }}], {backend} }}");
+  let redirect = |what: &str| {
+    format!("{{ filters: [{{ type: RequestRedirect, requestRedirect: {{ {what} }} }}] }}")
+  };
+  for bad in [
+    format!("{{ matches: [{{ path: {{ value: '/a%+5' }} }}], {backend} }}"),
+    redirect("statusCode: 200"),
+    redirect("path: { type: ReplaceFullPath, replaceFullPath: \"/a?b\\r\\nx: y\" }"),
+  ] {
+    let plan = plan(&route("a", "", &format!("[{good}, {bad}]")));
+    let partly = route_condition(&plan, "a", "PartiallyInvalid");
+    assert_eq!(partly.as_deref(), Some("True UnsupportedValue"), "{bad}");
+  }
+}
+
+#[test]
+fn a_name_that_no_certificate_has_closes_only_its_service() {
+  let policy = |name: &str| {
+    format!(
+      "---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata: {{ name: p, namespace: shop, generation: 1 }}
+spec:
+  targetRefs: [{{ group: '', kind: Service, name: one }}]
+  validation:
+    wellKnownCACertificates: System
+    hostname: one.example
+    subjectAltNames: [{{ type: URI, uri: '{name}' }}]
+"
+    )
+  };
+  let route = route("a", "", "[{ backendRefs: [{ name: one, port: 80 }] }]");
+  let good = plan(&format!("{route}{}", policy("spiffe://x/y")));
+  assert_eq!(servers(&config(&good)).len(), 2);
+  // Without the name, a server that isn't meant could answer.
+  let bad = plan(&format!("{route}{}", policy("urn:a:b")));
+  assert!(servers(&config(&bad)).is_empty());
+  assert_eq!(rules(&config(&bad), None, "/")[0]["answer"]["status"], 500);
+}
+
+#[test]
+fn two_policies_that_say_the_same_count_for_themselves() {
+  let policy = |route: &str| {
+    format!(
+      "---
+apiVersion: limentin.io/v1alpha1
+kind: RoutePolicy
+metadata: {{ name: for-{route}, namespace: shop, generation: 1 }}
+spec:
+  targetRefs: [{{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: {route} }}]
+  limits: [{{ requests: 10 }}]
+"
+    )
+  };
+  let to = |path: &str| {
+    format!(
+      "[{{ matches: [{{ path: {{ value: {path} }} }}], backendRefs: [{{ name: one, port: 80 }}] }}]"
+    )
+  };
+  let routes = route("a", "", &to("/a")) + &route("b", "", &to("/b"));
+  let config = config(&plan(&format!("{routes}{}{}", policy("a"), policy("b"))));
+  assert_eq!(config["limiters"].as_array().map(Vec::len), Some(2));
 }

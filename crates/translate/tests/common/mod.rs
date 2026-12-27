@@ -148,7 +148,8 @@ pub fn rules(config: &Value, host: Option<&str>, path: &str) -> Vec<Value> {
   rules.expect("no rules").clone()
 }
 
-pub fn certificate() -> rcgen::CertifiedKey<rcgen::KeyPair> {
-  let made = rcgen::generate_simple_self_signed(["elsewhere.example".to_owned()]);
+pub fn certificate(hosts: &[&str]) -> rcgen::CertifiedKey<rcgen::KeyPair> {
+  let hosts: Vec<String> = hosts.iter().map(|&host| host.to_owned()).collect();
+  let made = rcgen::generate_simple_self_signed(hosts);
   made.expect("no certificate")
 }

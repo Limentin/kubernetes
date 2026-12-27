@@ -52,6 +52,16 @@ pub(crate) fn field(kind: &str, name: &str) -> Result<String, Problem> {
   Ok(format!("{kind}.{name}"))
 }
 
+/// Whether a new path, which can bring its own query, can stand in a request and in a header.
+pub(crate) fn check_new_path(text: &str) -> Result<(), Problem> {
+  let (path_of, query) = text.split_once('?').unwrap_or((text, ""));
+  if !query.bytes().all(|b| b.is_ascii_graphic() && b != b'#') {
+    let text = format!("{text:?} has something in its query that has to be encoded");
+    return Err(Problem::new("UnsupportedValue", text));
+  }
+  path(path_of).map(drop)
+}
+
 /// A path as the gateway compares it: only those letters encoded that need it.
 pub(crate) fn path(text: &str) -> Result<String, Problem> {
   let wrong = || Problem::new("UnsupportedValue", format!("{text:?} is not a path"));
@@ -61,6 +71,10 @@ pub(crate) fn path(text: &str) -> Result<String, Problem> {
   clean.push_str(pieces.next().unwrap_or_default());
   for piece in pieces {
     let code = piece.get(..2).ok_or_else(wrong)?;
+    // `from_str_radix` would take `+5` too.
+    if !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+      return Err(wrong());
+    }
     let byte = u8::from_str_radix(code, 16).map_err(|_| wrong())?;
     if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
       clean.push(char::from(byte));
@@ -101,9 +115,13 @@ mod tests {
 
   #[test]
   fn paths_get_the_form_that_the_gateway_compares() {
+    assert!(check_new_path("/a?b=c%20d&e").is_ok());
+    for wrong in ["/a?b c", "/a?b\r\nx: y", "/a?é", "/a?b#c", "?a"] {
+      assert!(check_new_path(wrong).is_err(), "{wrong}");
+    }
     assert_eq!(path("/%61%2fb%20"), Ok("/a%2Fb%20".to_owned()));
     for wrong in [
-      "", "a", "//a", "/a/../b", "/%2", "/%zz", "/a?b", "/%00", "/%2e%2e/",
+      "", "a", "//a", "/a/../b", "/%2", "/%zz", "/%+5", "/a?b", "/%00", "/%2e%2e/",
     ] {
       assert!(path(wrong).is_err(), "{wrong}");
     }

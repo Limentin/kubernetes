@@ -1,6 +1,15 @@
 //! Hostnames such as `a.example.com` and `*.example.com`. `None` is every host. A `*` stands for
 //! any number of labels, but at least one.
 
+/// Whether the gateway takes this as a host. Names in a certificate can be anything, and one that it
+/// doesn't take would refuse the whole config.
+#[must_use]
+pub(crate) fn is_host(text: &str) -> bool {
+  let is_fine = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+  let mut labels = text.strip_prefix("*.").unwrap_or(text).split('.');
+  labels.all(|label| !label.is_empty() && label.bytes().all(is_fine))
+}
+
 /// Whether every host of `inner` belongs to `outer` too.
 #[must_use]
 pub(crate) fn covers(outer: Option<&str>, inner: Option<&str>) -> bool {

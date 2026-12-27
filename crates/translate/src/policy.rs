@@ -6,6 +6,7 @@ use limentin_kube_api::{
   RoutePolicySpec, Target,
 };
 
+use crate::host::is_host;
 use crate::listener::find_authorities;
 use crate::status::{Problem, StatusChange, ancestor, condition};
 use crate::world::{Key, World, age, key_of};
@@ -71,13 +72,11 @@ impl<'a> TlsPolicies<'a> {
         }
       }
       let (validation, resolved) = validation(world, policy, namespace);
-      let accepted = conflicted(&lost).and_then(|()| match &validation {
-        Some(_) => Ok(()),
-        None => {
-          let text = "no authority for the certificate of the server is valid";
-          Err(Problem::new("NoValidCACertificate", text))
-        }
-      });
+      let (validation, wrong) = match validation {
+        Ok(validation) => (Some(validation), Ok(())),
+        Err(problem) => (None, Err(problem)),
+      };
+      let accepted = conflicted(&lost).and(wrong);
       all.push(TlsPolicy {
         meta: &policy.metadata,
         validation,
@@ -136,7 +135,7 @@ fn validation(
   world: &World,
   policy: &BackendTlsPolicy,
   namespace: &str,
-) -> (Option<Validation>, Result<(), Problem>) {
+) -> (Result<Validation, Problem>, Result<(), Problem>) {
   let wanted = &policy.spec.validation;
   let mut resolved = Ok(());
   let mut pem = Vec::new();
@@ -163,22 +162,37 @@ fn validation(
       .as_deref()
       .is_some_and(|one| one == "System");
   if pem.is_empty() && !believes_system {
-    return (None, resolved);
+    let text = "no authority for the certificate of the server is valid";
+    let problem = Problem::new("NoValidCACertificate", text);
+    return (Err(problem), resolved);
   }
   let names = wanted.subject_alt_names.iter();
   let names = names.filter_map(|name| name.uri.clone().or_else(|| name.hostname.clone()));
+  let names: Vec<String> = names.collect();
+  if let Some(name) = names.iter().find(|name| !is_name(name)) {
+    let text = format!("subjectAltNames: {name:?} is not a name that the gateway can look for");
+    return (Err(Problem::new("Invalid", text)), resolved);
+  }
   let validation = Validation {
     host: wanted.hostname.clone(),
-    names: names.collect(),
+    names,
     authorities: (!pem.is_empty()).then_some(pem),
   };
-  (Some(validation), resolved)
+  (Ok(validation), resolved)
+}
+
+/// A host, or an address such as `spiffe://cluster.local/ns/shop`, as the gateway reads it.
+fn is_name(name: &str) -> bool {
+  is_host(name)
+    || name
+      .parse::<http::Uri>()
+      .is_ok_and(|uri| uri.scheme().is_some())
 }
 
 /// A policy of our own, and whether it lost against older ones.
-struct Own<'a, S> {
-  meta: &'a ObjectMeta,
-  spec: &'a S,
+pub(crate) struct Own<'a, S> {
+  pub meta: &'a ObjectMeta,
+  pub spec: &'a S,
   lost: Vec<String>,
   targets: Vec<Key>,
 }
@@ -295,11 +309,16 @@ impl<'a> RoutePolicies<'a> {
     Self { all, by_target }
   }
 
-  pub fn of(&self, kind: &str, route: &Key, rule: Option<&str>) -> Option<&RoutePolicySpec> {
+  pub fn of(
+    &self,
+    kind: &str,
+    route: &Key,
+    rule: Option<&str>,
+  ) -> Option<&Own<'a, RoutePolicySpec>> {
     let key = route_key(kind, route);
     let find = |rule: &str| self.by_target.get(&(key.clone(), rule.to_owned()));
     let number = rule.and_then(find).or_else(|| find(""))?;
-    self.all.get(*number).map(|policy| policy.spec)
+    self.all.get(*number)
   }
 
   /// `users` says which gateways have a route, by its [`route_key`].

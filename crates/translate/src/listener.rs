@@ -1,7 +1,9 @@
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
+use limentin_kube_api::wire::AGENT_PORT;
 use limentin_kube_api::{self as api, Allowed, GROUP, Gateway, ListenerSet, ObjectRef, RouteKind};
 
 use crate::files::{Files, Pair, authorities};
+use crate::gateway::{METRICS_PORT, PEER_PORT};
 use crate::host::{covers, precision};
 use crate::status::{Problem, condition, stated};
 use crate::world::{Key, Named, World, age, key_of};
@@ -124,7 +126,9 @@ impl<'a> Listener<'a> {
         format!("{other} is not HTTP, HTTPS, TLS, TCP or UDP"),
       )),
     };
-    let accepted = protocol.clone().map(|_| ());
+    let accepted = protocol
+      .clone()
+      .and_then(|one| check_port(&owner, one, spec.port));
     let protocol = protocol.ok();
     let (kinds, wrong_kinds) = supported_kinds(protocol, spec.allowed_routes.as_ref());
     let mut listener = Self {
@@ -295,6 +299,23 @@ impl<'a> Listener<'a> {
   pub fn is_resolved(&self) -> bool {
     self.resolved.is_ok()
   }
+}
+
+/// Whether a listener can have its port. The agent in the same pod already has one, and a gateway
+/// that can't listen refuses its whole config. Two others are for the metrics and for the talk
+/// between the copies, and only the gateway itself may give them up.
+fn check_port(owner: &Owner, protocol: Protocol, port: u16) -> Result<(), Problem> {
+  let is_taken = match port {
+    AGENT_PORT => !protocol.is_udp(),
+    METRICS_PORT => !protocol.is_udp() && *owner != Owner::Gateway,
+    PEER_PORT => *owner != Owner::Gateway,
+    _ => false,
+  };
+  if is_taken {
+    let text = format!("the gateway needs port {port} itself");
+    return Err(Problem::new("PortUnavailable", text));
+  }
+  Ok(())
 }
 
 /// The kinds of routes that a listener takes, and what is wrong with the ones that it asks for.

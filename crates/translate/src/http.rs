@@ -13,7 +13,7 @@ use crate::files::{Files, short_hash};
 use crate::headers::{self, Headers};
 use crate::host::precision;
 use crate::inference::is_inference;
-use crate::policy::RoutePolicies;
+use crate::policy::{Own, RoutePolicies};
 use crate::pool::{Pools, Target, Use, check_backend};
 use crate::status::Problem;
 use crate::text::{self, equals, fits, plain};
@@ -228,9 +228,7 @@ fn check_filter(filter: &Filter) -> Result<(), Problem> {
       full.or(change.replace_prefix_match.as_ref())
     });
     match new {
-      Some(new) if !new.is_empty() => {
-        text::path(new.split('?').next().unwrap_or_default()).map(drop)
-      }
+      Some(new) if !new.is_empty() => text::check_new_path(new),
       _ => Ok(()),
     }
   };
@@ -245,7 +243,13 @@ fn check_filter(filter: &Filter) -> Result<(), Problem> {
       .map_or_else(missing, headers::check),
     "RequestMirror" if filter.request_mirror.is_some() => Ok(()),
     "RequestRedirect" => match &filter.request_redirect {
-      Some(redirect) => check_path(redirect.path.as_ref()),
+      Some(redirect) => match redirect.status_code.unwrap_or(302) {
+        301 | 302 | 303 | 307 | 308 => check_path(redirect.path.as_ref()),
+        other => {
+          let text = format!("{other} is not the status of a redirect");
+          Err(Problem::new("UnsupportedValue", text))
+        }
+      },
       None => missing(),
     },
     "URLRewrite" => match &filter.url_rewrite {
@@ -466,7 +470,7 @@ impl<'a> Compiler<'a, '_> {
           path: one.path,
           steps,
           options: Options {
-            policy,
+            policy: policy.map(|policy| policy.spec),
             idle_seconds: idle(rule.timeouts).or(silent),
           },
         });
@@ -481,7 +485,7 @@ impl<'a> Compiler<'a, '_> {
     route: Route<'_>,
     rule: &Rule<'_>,
     path: &PathMatch,
-    policy: Option<&RoutePolicySpec>,
+    policy: Option<&Own<'_, RoutePolicySpec>>,
     door: Door,
   ) -> Vec<Step> {
     let mut steps = Vec::new();
@@ -580,8 +584,10 @@ impl<'a> Compiler<'a, '_> {
     Some(random_split(&weights, &mut self.extras.splits))
   }
 
-  fn limits(&mut self, policy: &RoutePolicySpec, steps: &mut Vec<Step>) {
-    for limit in &policy.limits {
+  /// Each policy counts for itself. Two that say the same are still about different routes, maybe
+  /// of different people.
+  fn limits(&mut self, policy: &Own<'_, RoutePolicySpec>, steps: &mut Vec<Step>) {
+    for limit in &policy.spec.limits {
       let mut limiter = Map::new();
       let mut put = |name: &str, value: Value| limiter.insert(name.to_owned(), value);
       if let Some(requests) = limit.requests {
@@ -609,7 +615,10 @@ impl<'a> Compiler<'a, '_> {
         let mut limiter = limiter.clone();
         limiter.insert("by".to_owned(), json!(format!("${{{by}}}")));
         let limiter = Value::Object(limiter);
-        let name = format!("l-{}", short_hash(limiter.to_string().as_bytes()));
+        let name = format!(
+          "l-{}",
+          short_hash(format!("{limiter} {:?}", key_of(policy.meta)).as_bytes())
+        );
         let mut step = Step::new([("limit", json!(name))]);
         step.when.extend(condition);
         steps.push(step);

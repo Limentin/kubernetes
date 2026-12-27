@@ -126,6 +126,14 @@ impl<'a> Writer<'a, '_> {
       }),
     );
     let metrics = json!({ "listen": format!("0.0.0.0:{METRICS_PORT}") });
+    if let Some(webrtc) = &self.parameters.web_rtc
+      && !ports.contains(&(webrtc.port, true))
+    {
+      let listen = format!("0.0.0.0:{}", webrtc.port);
+      let calls = json!({ "name": "calls", "listen": listen, "public": webrtc.public });
+      put("webrtc", json!([calls]));
+      ports.insert((webrtc.port, true));
+    }
     if !ports.contains(&(METRICS_PORT, false)) {
       put("metrics", metrics);
     }
@@ -141,14 +149,6 @@ impl<'a> Writer<'a, '_> {
     }
     if self.parameters.access_log {
       put("access_logs", json!([{}]));
-    }
-    if let Some(webrtc) = &self.parameters.web_rtc
-      && !ports.contains(&(webrtc.port, true))
-    {
-      let listen = format!("0.0.0.0:{}", webrtc.port);
-      let calls = json!({ "name": "calls", "listen": listen, "public": webrtc.public });
-      put("webrtc", json!([calls]));
-      ports.insert((webrtc.port, true));
     }
     put("virtual_servers", Value::Array(servers));
     put("streams", Value::Array(streams));
@@ -410,17 +410,29 @@ fn options_of(
   options.insert("address".to_owned(), json!(format!("0.0.0.0:{port}")));
   // The same certificate can be for several hosts.
   let mut chosen: Vec<(String, String, String, Vec<String>)> = Vec::new();
-  for served in door.iter().flat_map(|(_, one)| &one.certificates) {
+  let all = door
+    .iter()
+    .flat_map(|(number, one)| one.certificates.iter().map(move |served| (*number, served)));
+  for (number, served) in all {
+    // A certificate may name a host that belongs to another listener, which has its own for it.
+    let is_ours = |host: &&String| {
+      let host = Some(host.as_str()).filter(|host| *host != "*");
+      owner_of(door.iter().copied(), host) == Some(number)
+    };
+    let serve: Vec<String> = served.serve.iter().filter(is_ours).cloned().collect();
+    if serve.is_empty() {
+      continue;
+    }
     let name = name(&format!("{port}"), served.key.as_bytes());
     let name = format!(
       "{name}-{}",
       crate::files::short_hash(served.chain.as_bytes())
     );
     match chosen.iter_mut().find(|(other, ..)| *other == name) {
-      Some((.., serve)) => serve.extend(served.serve.iter().cloned()),
+      Some((.., all)) => all.extend(serve),
       None => {
         let (chain, key) = (served.chain.clone(), served.key.clone());
-        chosen.push((name, chain, key, served.serve.clone()));
+        chosen.push((name, chain, key, serve));
       }
     }
   }

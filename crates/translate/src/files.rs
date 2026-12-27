@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
+use crate::host::is_host;
+
 /// Where the agent puts the files that a config names.
 pub const FOLDER: &str = "/run/limentin/files";
 
@@ -90,12 +92,11 @@ fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
 fn hosts(certificate: &X509Certificate<'_>) -> Vec<String> {
   let names = certificate.subject_alternative_name().ok().flatten();
   let names = names.map(|names| names.value.general_names.as_slice());
-  let is_host = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*');
   names
     .unwrap_or_default()
     .iter()
     .filter_map(|name| match name {
-      GeneralName::DNSName(name) if name.chars().all(is_host) => Some(name.to_ascii_lowercase()),
+      GeneralName::DNSName(name) if is_host(name) => Some(name.to_ascii_lowercase()),
       _ => None,
     })
     .collect()
