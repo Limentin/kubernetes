@@ -46,3 +46,7 @@ For the rest there are three objects of our own, in the group `limentin.io/v1alp
 - **WebRTC with more than one copy** hasn't been tried in a cluster yet. The copies know each other's calls.
 - **Addresses of clients** are right, because the service has `externalTrafficPolicy: Local`. Behind a load balancer that hides them, they are its own.
 - **Only IPv4** to clients so far. Pods may have IPv6.
+
+## Licence
+
+[Apache 2.0](LICENSE)
